@@ -12,7 +12,8 @@ use pdu::gcc::ChannelName;
 use tracing::debug;
 
 use crate::pdu::{
-    CapabilitiesRequestPdu, CapsVersion, ClosePdu, CreateRequestPdu, CreationStatus, DrdynvcClientPdu, DrdynvcServerPdu,
+    CapabilitiesRequestPdu, CapsVersion, ClosePdu, CreateRequestPdu, CreationStatus, DrdynvcClientPdu,
+    DrdynvcServerPdu, SOFT_SYNC_CHANNEL_LIST_PRESENT, SOFT_SYNC_TCP_FLUSHED, SoftSyncChannelList, SoftSyncRequestPdu,
 };
 use crate::{CompleteData, DvcProcessor, DynamicChannelMut, DynamicChannelRef, encode_dvc_messages};
 
@@ -123,6 +124,9 @@ impl DynamicChannel {
 pub struct DrdynvcServer {
     dynamic_channels: DynamicChannelAllocator,
     type_id_to_channel_id: BTreeMap<TypeId, u32>,
+    caps_version: CapsVersion,
+    client_caps_version: Option<CapsVersion>,
+    soft_sync_confirmed_tunnels: Vec<u32>,
 }
 
 impl fmt::Debug for DrdynvcServer {
@@ -147,7 +151,62 @@ impl DrdynvcServer {
         Self {
             dynamic_channels: DynamicChannelAllocator::new(),
             type_id_to_channel_id: BTreeMap::new(),
+            caps_version: CapsVersion::V2,
+            client_caps_version: None,
+            soft_sync_confirmed_tunnels: Vec::new(),
         }
+    }
+
+    /// Configures the `DYNVC_CAPS` version advertised on startup (`V3` enables Soft-Sync).
+    #[must_use]
+    pub fn with_caps_version(mut self, version: CapsVersion) -> Self {
+        self.caps_version = version;
+        self
+    }
+
+    /// Returns all dynamic channel IDs currently in the `Opened` state.
+    pub fn opened_channel_ids(&self) -> Vec<u32> {
+        self.dynamic_channels
+            .into_iter()
+            .filter_map(|(id, c)| (c.state == ChannelState::Opened).then_some(*id))
+            .collect()
+    }
+
+    /// Builds a `DYNVC_SOFT_SYNC_REQUEST` migrating all opened channels onto `tunnel_type`.
+    pub fn build_soft_sync_request(&self, tunnel_type: u32) -> PduResult<SvcMessage> {
+        let channel_ids = self.opened_channel_ids();
+        let pdu = DrdynvcServerPdu::SoftSyncRequest(SoftSyncRequestPdu::new(
+            SOFT_SYNC_TCP_FLUSHED | SOFT_SYNC_CHANNEL_LIST_PRESENT,
+            alloc::vec![SoftSyncChannelList {
+                tunnel_type,
+                channel_ids,
+            }],
+        ));
+        as_svc_msg_with_flag(pdu)
+    }
+
+    /// Returns `true` when at least one dynamic channel is opened and none remain
+    /// in the `Pending` or `Creation` states.
+    pub fn all_channels_settled(&self) -> bool {
+        let mut any_opened = false;
+        for (_, c) in &self.dynamic_channels {
+            match c.state {
+                ChannelState::Pending | ChannelState::Creation => return false,
+                ChannelState::Opened => any_opened = true,
+                ChannelState::CreationFailed(_) => {}
+            }
+        }
+        any_opened
+    }
+
+    /// Returns the `DYNVC_CAPS_RSP` version reported by the client, if received.
+    pub fn client_caps_version(&self) -> Option<CapsVersion> {
+        self.client_caps_version
+    }
+
+    /// Returns tunnels confirmed by the client via `DYNVC_SOFT_SYNC_RESPONSE`.
+    pub fn soft_sync_confirmed_tunnels(&self) -> &[u32] {
+        &self.soft_sync_confirmed_tunnels
     }
 
     pub fn get_channel_id_by_type<T>(&self) -> Option<u32>
@@ -266,7 +325,7 @@ impl SvcProcessor for DrdynvcServer {
     }
 
     fn start(&mut self) -> PduResult<Vec<SvcMessage>> {
-        let cap = CapabilitiesRequestPdu::new(CapsVersion::V2, None);
+        let cap = CapabilitiesRequestPdu::new(self.caps_version, None);
         let req = DrdynvcServerPdu::Capabilities(cap);
         let msg = as_svc_msg_with_flag(req)?;
         Ok(alloc::vec![msg])
@@ -279,6 +338,7 @@ impl SvcProcessor for DrdynvcServer {
         match pdu {
             DrdynvcClientPdu::Capabilities(caps_resp) => {
                 debug!("Got DVC Capabilities Response PDU: {caps_resp:?}");
+                self.client_caps_version = Some(caps_resp.version());
                 for (id, c) in &mut self.dynamic_channels {
                     if c.state != ChannelState::Pending {
                         continue;
@@ -322,6 +382,10 @@ impl SvcProcessor for DrdynvcServer {
                             .map_err(|e| encode_err!(e))?,
                     );
                 }
+            }
+            DrdynvcClientPdu::SoftSyncResponse(soft_sync) => {
+                debug!(tunnels = ?soft_sync.tunnels_to_switch, "Got DVC Soft-Sync Response PDU");
+                self.soft_sync_confirmed_tunnels = soft_sync.tunnels_to_switch;
             }
         }
 

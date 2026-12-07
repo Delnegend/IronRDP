@@ -61,6 +61,7 @@ pub enum DrdynvcClientPdu {
     Create(CreateResponsePdu),
     Close(ClosePdu),
     Data(DrdynvcDataPdu),
+    SoftSyncResponse(SoftSyncResponsePdu),
 }
 
 impl Encode for DrdynvcClientPdu {
@@ -70,6 +71,7 @@ impl Encode for DrdynvcClientPdu {
             DrdynvcClientPdu::Create(pdu) => pdu.encode(dst),
             DrdynvcClientPdu::Data(pdu) => pdu.encode(dst),
             DrdynvcClientPdu::Close(pdu) => pdu.encode(dst),
+            DrdynvcClientPdu::SoftSyncResponse(pdu) => pdu.encode(dst),
         }
     }
 
@@ -79,6 +81,7 @@ impl Encode for DrdynvcClientPdu {
             DrdynvcClientPdu::Create(_) => CreateResponsePdu::name(),
             DrdynvcClientPdu::Data(pdu) => pdu.name(),
             DrdynvcClientPdu::Close(_) => ClosePdu::name(),
+            DrdynvcClientPdu::SoftSyncResponse(_) => SoftSyncResponsePdu::name(),
         }
     }
 
@@ -88,6 +91,7 @@ impl Encode for DrdynvcClientPdu {
             DrdynvcClientPdu::Create(pdu) => pdu.size(),
             DrdynvcClientPdu::Data(pdu) => pdu.size(),
             DrdynvcClientPdu::Close(pdu) => pdu.size(),
+            DrdynvcClientPdu::SoftSyncResponse(pdu) => pdu.size(),
         }
     }
 }
@@ -103,6 +107,7 @@ impl Decode<'_> for DrdynvcClientPdu {
             Cmd::Data => Ok(Self::Data(DrdynvcDataPdu::Data(DataPdu::decode(header, src)?))),
             Cmd::Close => Ok(Self::Close(ClosePdu::decode(header, src)?)),
             Cmd::Capability => Ok(Self::Capabilities(CapabilitiesResponsePdu::decode(header, src)?)),
+            Cmd::SoftSyncResponse => Ok(Self::SoftSyncResponse(SoftSyncResponsePdu::decode(header, src)?)),
             _ => Err(unsupported_value_err!("Cmd", header.cmd.into())),
         }
     }
@@ -115,6 +120,7 @@ pub enum DrdynvcServerPdu {
     Create(CreateRequestPdu),
     Close(ClosePdu),
     Data(DrdynvcDataPdu),
+    SoftSyncRequest(SoftSyncRequestPdu),
 }
 
 impl Encode for DrdynvcServerPdu {
@@ -124,6 +130,7 @@ impl Encode for DrdynvcServerPdu {
             DrdynvcServerPdu::Capabilities(pdu) => pdu.encode(dst),
             DrdynvcServerPdu::Create(pdu) => pdu.encode(dst),
             DrdynvcServerPdu::Close(pdu) => pdu.encode(dst),
+            DrdynvcServerPdu::SoftSyncRequest(pdu) => pdu.encode(dst),
         }
     }
 
@@ -133,6 +140,7 @@ impl Encode for DrdynvcServerPdu {
             DrdynvcServerPdu::Capabilities(pdu) => pdu.name(),
             DrdynvcServerPdu::Create(_) => CreateRequestPdu::name(),
             DrdynvcServerPdu::Close(_) => ClosePdu::name(),
+            DrdynvcServerPdu::SoftSyncRequest(_) => SoftSyncRequestPdu::name(),
         }
     }
 
@@ -142,6 +150,7 @@ impl Encode for DrdynvcServerPdu {
             DrdynvcServerPdu::Capabilities(pdu) => pdu.size(),
             DrdynvcServerPdu::Create(pdu) => pdu.size(),
             DrdynvcServerPdu::Close(pdu) => pdu.size(),
+            DrdynvcServerPdu::SoftSyncRequest(pdu) => pdu.size(),
         }
     }
 }
@@ -157,6 +166,7 @@ impl Decode<'_> for DrdynvcServerPdu {
             Cmd::Data => Ok(Self::Data(DrdynvcDataPdu::Data(DataPdu::decode(header, src)?))),
             Cmd::Close => Ok(Self::Close(ClosePdu::decode(header, src)?)),
             Cmd::Capability => Ok(Self::Capabilities(CapabilitiesRequestPdu::decode(header, src)?)),
+            Cmd::SoftSyncRequest => Ok(Self::SoftSyncRequest(SoftSyncRequestPdu::decode(header, src)?)),
             _ => Err(unsupported_value_err!("Cmd", header.cmd.into())),
         }
     }
@@ -675,6 +685,10 @@ impl CapabilitiesResponsePdu {
         }
     }
 
+    pub fn version(&self) -> CapsVersion {
+        self.version
+    }
+
     fn decode(header: Header, src: &mut ReadCursor<'_>) -> DecodeResult<Self> {
         ensure_size!(in: src, size: Self::HEADERLESS_FIXED_PART_SIZE);
         let _pad = src.read_u8();
@@ -914,5 +928,139 @@ impl CreateRequestPdu {
             Self::headerless_fixed_part_size(&self.header), // ChannelId
             encoded_str_len(&self.channel_name, CharacterSet::Ansi, true), // ChannelName + Null terminator
         ])
+    }
+}
+
+/// Reliable UDP multitransport tunnel type (`TUNNELTYPE_UDPFECR`).
+pub const TUNNELTYPE_UDPFECR: u32 = 0x0000_0001;
+/// Soft-Sync flag indicating server has flushed TCP DVC traffic (`SOFT_SYNC_TCP_FLUSHED`).
+pub const SOFT_SYNC_TCP_FLUSHED: u16 = 0x0001;
+/// Soft-Sync flag indicating channel lists follow (`SOFT_SYNC_CHANNEL_LIST_PRESENT`).
+pub const SOFT_SYNC_CHANNEL_LIST_PRESENT: u16 = 0x0002;
+
+/// 2.2.5.1.1 Soft-Sync Channel List (`DYNVC_SOFT_SYNC_CHANNEL_LIST`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoftSyncChannelList {
+    pub tunnel_type: u32,
+    pub channel_ids: Vec<u32>,
+}
+
+impl SoftSyncChannelList {
+    fn size(&self) -> usize {
+        4usize
+            .saturating_add(2)
+            .saturating_add(self.channel_ids.len().saturating_mul(4))
+    }
+}
+
+/// 2.2.5.1 Soft-Sync Request PDU (`DYNVC_SOFT_SYNC_REQUEST`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoftSyncRequestPdu {
+    pub flags: u16,
+    pub channel_lists: Vec<SoftSyncChannelList>,
+}
+
+impl SoftSyncRequestPdu {
+    pub fn new(flags: u16, channel_lists: Vec<SoftSyncChannelList>) -> Self {
+        Self { flags, channel_lists }
+    }
+
+    fn decode(_header: Header, src: &mut ReadCursor<'_>) -> DecodeResult<Self> {
+        ensure_size!(in: src, size: 9);
+        let _pad = src.read_u8();
+        let _length = src.read_u32();
+        let flags = src.read_u16();
+        let num_tunnels = usize::from(src.read_u16());
+        let mut channel_lists = Vec::with_capacity(num_tunnels);
+        for _ in 0..num_tunnels {
+            ensure_size!(in: src, size: 6);
+            let tunnel_type = src.read_u32();
+            let num_dvcs = usize::from(src.read_u16());
+            ensure_size!(in: src, size: num_dvcs.saturating_mul(4));
+            let mut channel_ids = Vec::with_capacity(num_dvcs);
+            for _ in 0..num_dvcs {
+                channel_ids.push(src.read_u32());
+            }
+            channel_lists.push(SoftSyncChannelList {
+                tunnel_type,
+                channel_ids,
+            });
+        }
+        Ok(Self { flags, channel_lists })
+    }
+
+    fn encode(&self, dst: &mut WriteCursor<'_>) -> EncodeResult<()> {
+        let total_size = self.size();
+        ensure_size!(in: dst, size: total_size);
+        let header = Header::new(0, 0, Cmd::SoftSyncRequest);
+        header.encode(dst)?;
+        dst.write_u8(0); // Pad
+        dst.write_u32(cast_length!("SoftSyncRequestPdu::length", total_size)?);
+        dst.write_u16(self.flags);
+        dst.write_u16(cast_length!("SoftSyncRequestPdu::num_tunnels", self.channel_lists.len())?);
+        for list in &self.channel_lists {
+            dst.write_u32(list.tunnel_type);
+            dst.write_u16(cast_length!("SoftSyncChannelList::num_dvcs", list.channel_ids.len())?);
+            for &id in &list.channel_ids {
+                dst.write_u32(id);
+            }
+        }
+        Ok(())
+    }
+
+    fn name() -> &'static str {
+        "DYNVC_SOFT_SYNC_REQUEST"
+    }
+
+    fn size(&self) -> usize {
+        let lists_size: usize = self.channel_lists.iter().map(SoftSyncChannelList::size).sum();
+        10usize.saturating_add(lists_size)
+    }
+}
+
+/// 2.2.5.2 Soft-Sync Response PDU (`DYNVC_SOFT_SYNC_RESPONSE`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SoftSyncResponsePdu {
+    pub tunnels_to_switch: Vec<u32>,
+}
+
+impl SoftSyncResponsePdu {
+    pub fn new(tunnels_to_switch: Vec<u32>) -> Self {
+        Self { tunnels_to_switch }
+    }
+
+    fn decode(_header: Header, src: &mut ReadCursor<'_>) -> DecodeResult<Self> {
+        ensure_size!(in: src, size: 5);
+        let _pad = src.read_u8();
+        let num_tunnels: usize = cast_length!("SoftSyncResponsePdu::num_tunnels", src.read_u32())?;
+        ensure_size!(in: src, size: num_tunnels.saturating_mul(4));
+        let mut tunnels_to_switch = Vec::with_capacity(num_tunnels);
+        for _ in 0..num_tunnels {
+            tunnels_to_switch.push(src.read_u32());
+        }
+        Ok(Self { tunnels_to_switch })
+    }
+
+    fn encode(&self, dst: &mut WriteCursor<'_>) -> EncodeResult<()> {
+        ensure_size!(in: dst, size: self.size());
+        let header = Header::new(0, 0, Cmd::SoftSyncResponse);
+        header.encode(dst)?;
+        dst.write_u8(0); // Pad
+        dst.write_u32(cast_length!(
+            "SoftSyncResponsePdu::num_tunnels",
+            self.tunnels_to_switch.len()
+        )?);
+        for &tunnel in &self.tunnels_to_switch {
+            dst.write_u32(tunnel);
+        }
+        Ok(())
+    }
+
+    fn name() -> &'static str {
+        "DYNVC_SOFT_SYNC_RESPONSE"
+    }
+
+    fn size(&self) -> usize {
+        6usize.saturating_add(self.tunnels_to_switch.len().saturating_mul(4))
     }
 }

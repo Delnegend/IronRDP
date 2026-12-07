@@ -268,6 +268,7 @@ impl SvcProcessor for DrdynvcClient {
                     encode_dvc_messages(channel_id, messages, ChannelFlags::empty()).map_err(|e| encode_err!(e))?,
                 );
             }
+            DrdynvcServerPdu::SoftSyncRequest(_) => {}
         }
 
         Ok(responses)
@@ -331,7 +332,7 @@ impl DynamicChannelSet {
         }
 
         let dvc = DynamicVirtualChannel::from_boxed(processor);
-        // `dvc.channel_id` stays `None` here — it is set by `DynamicVirtualChannel::start`
+        // `dvc.channel_id` stays `None` here - it is set by `DynamicVirtualChannel::start`
         // on success, so `Drop` only invokes `close` for channels that were actually opened.
         let dvc = match self.active_channels.entry(channel_id) {
             alloc::collections::btree_map::Entry::Occupied(mut e) => {

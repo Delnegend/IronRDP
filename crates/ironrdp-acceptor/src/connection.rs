@@ -39,6 +39,9 @@ pub struct Acceptor {
     received_credentials: Option<Credentials>,
     reactivation: bool,
     honor_client_desktop_size: bool,
+    multitransport_flags: Option<gcc::MultiTransportFlags>,
+    negotiated_multitransport_flags: Option<gcc::MultiTransportFlags>,
+    client_supports_autodetect: bool,
 }
 
 /// Minimum and maximum desktop dimension honored from a client.
@@ -87,6 +90,13 @@ pub struct AcceptorResult {
     /// per section 2.2.14, multitransport bootstrap, heartbeat) are sent on this
     /// channel. `None` when the client did not request it.
     pub message_channel_id: Option<u16>,
+    /// Negotiated GCC multitransport flags (section 2.2.1.4.6), present when both
+    /// client and server advertised compatible UDP multitransport flags.
+    pub multitransport_flags: Option<gcc::MultiTransportFlags>,
+    /// True when the client advertised `RNS_UD_CS_SUPPORT_NETCHAR_AUTODETECT` (0x0080)
+    /// in Client Core Data (`earlyCapabilityFlags`), meaning it handles `[MS-RDPBCGR]` 2.2.14
+    /// Auto-Detect probes and `NetworkCharacteristicsResult` updates.
+    pub autodetect_supported: bool,
     pub reactivation: bool,
     /// Keyboard layout identifier (KLID) announced by the client in its GCC
     /// Client Core Data (section 2.2.1.3.2, `keyboardLayout`).
@@ -129,7 +139,15 @@ impl Acceptor {
             received_credentials: None,
             reactivation: false,
             honor_client_desktop_size: false,
+            multitransport_flags: None,
+            negotiated_multitransport_flags: None,
+            client_supports_autodetect: false,
         }
+    }
+
+    /// Advertise server-supported GCC multitransport flags (e.g. `TRANSPORT_TYPE_UDP_FECR`).
+    pub fn set_multitransport_flags(&mut self, flags: Option<gcc::MultiTransportFlags>) {
+        self.multitransport_flags = flags;
     }
 
     /// Adopt the desktop size requested by the client in its Client Core Data
@@ -201,6 +219,9 @@ impl Acceptor {
             received_credentials: consumed.received_credentials,
             reactivation: true,
             honor_client_desktop_size: consumed.honor_client_desktop_size,
+            multitransport_flags: consumed.multitransport_flags,
+            negotiated_multitransport_flags: consumed.negotiated_multitransport_flags,
+            client_supports_autodetect: consumed.client_supports_autodetect,
         })
     }
 
@@ -254,6 +275,8 @@ impl Acceptor {
                 user_channel_id: self.user_channel_id,
                 io_channel_id: self.io_channel_id,
                 message_channel_id: self.message_channel_id,
+                multitransport_flags: self.negotiated_multitransport_flags,
+                autodetect_supported: self.client_supports_autodetect,
                 keyboard_layout: self.keyboard_layout,
                 reactivation: self.reactivation,
                 credentials: self.received_credentials.take(),
@@ -512,7 +535,14 @@ impl Sequence for Acceptor {
                 let gcc_blocks = settings_initial.conference_create_request.into_gcc_blocks();
                 let early_capability = gcc_blocks.core.optional_data.early_capability_flags;
                 let client_wants_message_channel = gcc_blocks.message_channel.is_some();
+                self.client_supports_autodetect = early_capability
+                    .is_some_and(|flags| flags.contains(gcc::ClientEarlyCapabilityFlags::SUPPORT_NET_CHAR_AUTODETECT));
                 self.keyboard_layout = gcc_blocks.core.keyboard_layout;
+                self.negotiated_multitransport_flags = self
+                    .multitransport_flags
+                    .zip(gcc_blocks.multi_transport_channel.as_ref())
+                    .map(|(server_flags, client_mt)| server_flags & client_mt.flags)
+                    .filter(|flags| flags.contains(gcc::MultiTransportFlags::TRANSPORT_TYPE_UDP_FECR));
 
                 // Adopt the client's requested desktop size (from its Client
                 // Core Data) before Demand Active is sent, so the session is
@@ -608,6 +638,7 @@ impl Sequence for Acceptor {
                     requested_protocol,
                     skip_channel_join,
                     self.message_channel_id,
+                    self.negotiated_multitransport_flags,
                 );
 
                 let settings_response = mcs::ConnectResponse {
@@ -908,6 +939,7 @@ fn create_gcc_blocks(
     requested: SecurityProtocol,
     skip_channel_join: bool,
     message_channel_id: Option<u16>,
+    multitransport_flags: Option<gcc::MultiTransportFlags>,
 ) -> gcc::ServerGccBlocks {
     gcc::ServerGccBlocks {
         core: gcc::ServerCoreData {
@@ -926,6 +958,6 @@ fn create_gcc_blocks(
         message_channel: message_channel_id.map(|id| gcc::ServerMessageChannelData {
             mcs_message_channel_id: id,
         }),
-        multi_transport_channel: None,
+        multi_transport_channel: multitransport_flags.map(|flags| gcc::MultiTransportChannelData { flags }),
     }
 }
