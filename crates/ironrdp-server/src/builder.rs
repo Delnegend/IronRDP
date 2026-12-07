@@ -11,7 +11,10 @@ use super::display::{DesktopSize, RdpServerDisplay};
 #[cfg(feature = "egfx")]
 use super::gfx::GfxServerFactory;
 use super::handler::{KeyboardEvent, MouseEvent, RdpServerInputHandler};
-use super::server::{ConnectionHandler, CredentialValidator, RdpServer, RdpServerOptions, RdpServerSecurity};
+use super::server::{
+    ConnectionHandler, CredentialValidator, DvcServerFactory, RdpServer, RdpServerOptions, RdpServerSecurity,
+    SvcServerFactory, UdpBootstrap,
+};
 use crate::{DisplayUpdate, RdpServerDisplayUpdates, SoundServerFactory};
 
 pub struct WantsAddr {}
@@ -40,9 +43,12 @@ pub struct BuilderDone {
     credential_validator: Option<Arc<dyn CredentialValidator>>,
     #[cfg(feature = "egfx")]
     gfx_factory: Option<Box<dyn GfxServerFactory>>,
+    dvc_factories: Vec<Box<dyn DvcServerFactory>>,
+    svc_factories: Vec<Box<dyn SvcServerFactory>>,
     display_suppressed: Option<Arc<AtomicBool>>,
     autodetect_rtt: Option<Arc<AtomicU32>>,
     honor_client_desktop_size: bool,
+    udp_bootstrap: Option<UdpBootstrap>,
 }
 
 pub struct RdpServerBuilder<State> {
@@ -141,9 +147,12 @@ impl RdpServerBuilder<WantsDisplay> {
                 max_request_size: RdpServerOptions::DEFAULT_MAX_REQUEST_SIZE,
                 #[cfg(feature = "egfx")]
                 gfx_factory: None,
+                dvc_factories: Vec::new(),
+                svc_factories: Vec::new(),
                 display_suppressed: None,
                 autodetect_rtt: None,
                 honor_client_desktop_size: false,
+                udp_bootstrap: None,
             },
         }
     }
@@ -163,9 +172,12 @@ impl RdpServerBuilder<WantsDisplay> {
                 max_request_size: RdpServerOptions::DEFAULT_MAX_REQUEST_SIZE,
                 #[cfg(feature = "egfx")]
                 gfx_factory: None,
+                dvc_factories: Vec::new(),
+                svc_factories: Vec::new(),
                 display_suppressed: None,
                 autodetect_rtt: None,
                 honor_client_desktop_size: false,
+                udp_bootstrap: None,
             },
         }
     }
@@ -186,6 +198,18 @@ impl RdpServerBuilder<BuilderDone> {
     #[cfg(feature = "egfx")]
     pub fn with_gfx_factory(mut self, gfx_factory: Option<Box<dyn GfxServerFactory>>) -> Self {
         self.state.gfx_factory = gfx_factory;
+        self
+    }
+
+    /// Attach a custom Dynamic Virtual Channel (`DRDYNVC`) factory.
+    pub fn with_dvc_factory(mut self, factory: Box<dyn DvcServerFactory>) -> Self {
+        self.state.dvc_factories.push(factory);
+        self
+    }
+
+    /// Attach a custom Static Virtual Channel (`SVC`) factory.
+    pub fn with_svc_factory(mut self, factory: Box<dyn SvcServerFactory>) -> Self {
+        self.state.svc_factories.push(factory);
         self
     }
 
@@ -225,7 +249,7 @@ impl RdpServerBuilder<BuilderDone> {
     ///
     /// When this is not called, the server allocates its own internal
     /// flag (still readable via [`RdpServer::display_suppressed_handle`])
-    /// — useful when the backend can call `display_suppressed_handle()`
+    /// - useful when the backend can call `display_suppressed_handle()`
     /// after construction to obtain a handle, rather than sharing one in.
     pub fn with_display_suppressed_handle(mut self, handle: Arc<AtomicBool>) -> Self {
         self.state.display_suppressed = Some(handle);
@@ -289,6 +313,12 @@ impl RdpServerBuilder<BuilderDone> {
         self
     }
 
+    /// Configures per-connection `MS-RDPBCGR` multitransport UDP bootstrap parameters.
+    pub fn with_udp_bootstrap(mut self, bootstrap: Option<UdpBootstrap>) -> Self {
+        self.state.udp_bootstrap = bootstrap;
+        self
+    }
+
     pub fn build(self) -> RdpServer {
         let mut server = RdpServer::new(
             RdpServerOptions {
@@ -305,8 +335,11 @@ impl RdpServerBuilder<BuilderDone> {
             self.state.connection_handler,
             #[cfg(feature = "egfx")]
             self.state.gfx_factory,
+            self.state.dvc_factories,
+            self.state.svc_factories,
             self.state.display_suppressed,
             self.state.autodetect_rtt,
+            self.state.udp_bootstrap,
         );
         server.set_credential_validator(self.state.credential_validator);
         server
