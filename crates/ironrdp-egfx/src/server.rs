@@ -69,11 +69,12 @@ use tracing::{debug, trace, warn};
 use crate::CHANNEL_NAME;
 use crate::pdu::{
     Avc420BitmapStream, Avc420Region, Avc444BitmapStream, CacheImportOfferPdu, CacheImportReplyPdu,
-    CapabilitiesAdvertisePdu, CapabilitiesConfirmPdu, CapabilitiesV8Flags, CapabilitiesV10Flags, CapabilitiesV81Flags,
-    CapabilitiesV103Flags, CapabilitiesV104Flags, CapabilitiesV107Flags, CapabilitySet, Codec1Type, Codec2Type,
-    CreateSurfacePdu, DeleteSurfacePdu, Encoding, EndFramePdu, FrameAcknowledgePdu, GfxPdu, MapSurfaceToOutputPdu,
-    PixelFormat, QoeFrameAcknowledgePdu, ResetGraphicsPdu, StartFramePdu, Timestamp, WireToSurface1Pdu,
-    WireToSurface2Pdu, encode_avc420_bitmap_stream,
+    CapabilitiesAdvertisePdu, CapabilitiesConfirmPdu, CapabilitiesV8Flags, CapabilitiesV10Flags,
+    CapabilitiesV11Flags, CapabilitiesV81Flags, CapabilitiesV103Flags, CapabilitiesV104Flags,
+    CapabilitiesV107Flags, CapabilitySet, Codec1Type, Codec2Type, CreateSurfacePdu, DeleteSurfacePdu,
+    Encoding, EndFramePdu, FrameAcknowledgePdu, GfxPdu, MapSurfaceToOutputPdu, PixelFormat,
+    QoeFrameAcknowledgePdu, ResetGraphicsPdu, StartFramePdu, Timestamp, WireToSurface1Pdu,
+    WireToSurface2Pdu, encode_avc420_bitmap_stream, encode_hevc_bitmap_stream,
 };
 
 // ============================================================================
@@ -618,6 +619,12 @@ pub struct CodecCapabilities {
     pub avc420: bool,
     /// AVC444 (H.264 4:4:4) is available
     pub avc444: bool,
+    /// HEVC420 (H.265 4:2:0) is available (V11.2+ with `HEVC_ENABLE`)
+    pub hevc420: bool,
+    /// HEVC444 (H.265 4:4:4) is available (V11.5+ with `HEVC_ENABLE | HEVC_I444`)
+    pub hevc444: bool,
+    /// Whether `RDPGFX_HEVC_BITMAP_STREAM` carries the 1-byte `frameAttributes` field (V11.3 / V11.5)
+    pub hevc_frame_attributes: bool,
     /// Small cache mode
     pub small_cache: bool,
     /// Thin client mode
@@ -631,24 +638,36 @@ impl CodecCapabilities {
             CapabilitySet::V8 { flags } => Self {
                 avc420: false,
                 avc444: false,
+                hevc420: false,
+                hevc444: false,
+                hevc_frame_attributes: false,
                 small_cache: flags.contains(CapabilitiesV8Flags::SMALL_CACHE),
                 thin_client: flags.contains(CapabilitiesV8Flags::THIN_CLIENT),
             },
             CapabilitySet::V8_1 { flags } => Self {
                 avc420: flags.contains(CapabilitiesV81Flags::AVC420_ENABLED),
                 avc444: false,
+                hevc420: false,
+                hevc444: false,
+                hevc_frame_attributes: false,
                 small_cache: flags.contains(CapabilitiesV81Flags::SMALL_CACHE),
                 thin_client: flags.contains(CapabilitiesV81Flags::THIN_CLIENT),
             },
             CapabilitySet::V10 { flags } | CapabilitySet::V10_2 { flags } => Self {
                 avc420: !flags.contains(CapabilitiesV10Flags::AVC_DISABLED),
                 avc444: !flags.contains(CapabilitiesV10Flags::AVC_DISABLED),
+                hevc420: false,
+                hevc444: false,
+                hevc_frame_attributes: false,
                 small_cache: flags.contains(CapabilitiesV10Flags::SMALL_CACHE),
                 thin_client: false,
             },
             CapabilitySet::V10_1 => Self {
                 avc420: true,
                 avc444: true,
+                hevc420: false,
+                hevc444: false,
+                hevc_frame_attributes: false,
                 small_cache: false,
                 thin_client: false,
             },
@@ -656,6 +675,9 @@ impl CodecCapabilities {
                 // V10.3 lacks SMALL_CACHE flag
                 avc420: !flags.contains(CapabilitiesV103Flags::AVC_DISABLED),
                 avc444: !flags.contains(CapabilitiesV103Flags::AVC_DISABLED),
+                hevc420: false,
+                hevc444: false,
+                hevc_frame_attributes: false,
                 small_cache: false,
                 thin_client: flags.contains(CapabilitiesV103Flags::AVC_THIN_CLIENT),
             },
@@ -665,15 +687,60 @@ impl CodecCapabilities {
             | CapabilitySet::V10_6Err { flags } => Self {
                 avc420: !flags.contains(CapabilitiesV104Flags::AVC_DISABLED),
                 avc444: !flags.contains(CapabilitiesV104Flags::AVC_DISABLED),
+                hevc420: false,
+                hevc444: false,
+                hevc_frame_attributes: false,
                 small_cache: flags.contains(CapabilitiesV104Flags::SMALL_CACHE),
                 thin_client: flags.contains(CapabilitiesV104Flags::AVC_THIN_CLIENT),
             },
             CapabilitySet::V10_7 { flags } => Self {
                 avc420: !flags.contains(CapabilitiesV107Flags::AVC_DISABLED),
                 avc444: !flags.contains(CapabilitiesV107Flags::AVC_DISABLED),
+                hevc420: false,
+                hevc444: false,
+                hevc_frame_attributes: false,
                 small_cache: flags.contains(CapabilitiesV107Flags::SMALL_CACHE),
                 thin_client: flags.contains(CapabilitiesV107Flags::AVC_THIN_CLIENT),
             },
+            CapabilitySet::V11_1 { flags } => Self {
+                avc420: !flags.contains(CapabilitiesV11Flags::AVC_DISABLED),
+                avc444: !flags.contains(CapabilitiesV11Flags::AVC_DISABLED),
+                hevc420: false,
+                hevc444: false,
+                hevc_frame_attributes: false,
+                small_cache: flags.contains(CapabilitiesV11Flags::SMALL_CACHE),
+                thin_client: flags.contains(CapabilitiesV11Flags::AVC_THIN_CLIENT),
+            },
+            CapabilitySet::V11_2 { flags } => Self {
+                avc420: !flags.contains(CapabilitiesV11Flags::AVC_DISABLED),
+                avc444: !flags.contains(CapabilitiesV11Flags::AVC_DISABLED),
+                hevc420: flags.contains(CapabilitiesV11Flags::HEVC_ENABLE),
+                hevc444: false,
+                hevc_frame_attributes: false,
+                small_cache: flags.contains(CapabilitiesV11Flags::SMALL_CACHE),
+                thin_client: flags.contains(CapabilitiesV11Flags::AVC_THIN_CLIENT),
+            },
+            CapabilitySet::V11_3 { flags } => Self {
+                avc420: !flags.contains(CapabilitiesV11Flags::AVC_DISABLED),
+                avc444: !flags.contains(CapabilitiesV11Flags::AVC_DISABLED),
+                hevc420: flags.contains(CapabilitiesV11Flags::HEVC_ENABLE),
+                hevc444: false,
+                hevc_frame_attributes: true,
+                small_cache: flags.contains(CapabilitiesV11Flags::SMALL_CACHE),
+                thin_client: flags.contains(CapabilitiesV11Flags::AVC_THIN_CLIENT),
+            },
+            CapabilitySet::V11_5 { flags } => {
+                let hevc_enabled = flags.contains(CapabilitiesV11Flags::HEVC_ENABLE);
+                Self {
+                    avc420: !flags.contains(CapabilitiesV11Flags::AVC_DISABLED),
+                    avc444: !flags.contains(CapabilitiesV11Flags::AVC_DISABLED),
+                    hevc420: hevc_enabled,
+                    hevc444: hevc_enabled && flags.contains(CapabilitiesV11Flags::HEVC_I444),
+                    hevc_frame_attributes: true,
+                    small_cache: flags.contains(CapabilitiesV11Flags::SMALL_CACHE),
+                    thin_client: flags.contains(CapabilitiesV11Flags::AVC_THIN_CLIENT),
+                }
+            }
         }
     }
 }
@@ -681,6 +748,10 @@ impl CodecCapabilities {
 /// Priority order for capability negotiation (highest to lowest)
 fn capability_priority(cap: &CapabilitySet) -> u32 {
     match cap {
+        CapabilitySet::V11_5 { .. } => 16,
+        CapabilitySet::V11_3 { .. } => 15,
+        CapabilitySet::V11_2 { .. } => 14,
+        CapabilitySet::V11_1 { .. } => 13,
         CapabilitySet::V10_7 { .. } => 12,
         CapabilitySet::V10_6Err { .. } => 11,
         CapabilitySet::V10_6 { .. } => 10,
@@ -740,6 +811,18 @@ fn intersect_flags(client: &CapabilitySet, server: &CapabilitySet) -> Capability
         (CapabilitySet::V10_7 { flags: cf }, CapabilitySet::V10_7 { flags: sf }) => {
             CapabilitySet::V10_7 { flags: *cf & *sf }
         }
+        (CapabilitySet::V11_1 { flags: cf }, CapabilitySet::V11_1 { flags: sf }) => CapabilitySet::V11_1 {
+            flags: (*cf & *sf) | (*cf & (CapabilitiesV11Flags::AVC_DISABLED | CapabilitiesV11Flags::SCALEDMAP_DISABLE)),
+        },
+        (CapabilitySet::V11_2 { flags: cf }, CapabilitySet::V11_2 { flags: sf }) => CapabilitySet::V11_2 {
+            flags: (*cf & *sf) | (*cf & (CapabilitiesV11Flags::AVC_DISABLED | CapabilitiesV11Flags::SCALEDMAP_DISABLE)),
+        },
+        (CapabilitySet::V11_3 { flags: cf }, CapabilitySet::V11_3 { flags: sf }) => CapabilitySet::V11_3 {
+            flags: (*cf & *sf) | (*cf & (CapabilitiesV11Flags::AVC_DISABLED | CapabilitiesV11Flags::SCALEDMAP_DISABLE)),
+        },
+        (CapabilitySet::V11_5 { flags: cf }, CapabilitySet::V11_5 { flags: sf }) => CapabilitySet::V11_5 {
+            flags: (*cf & *sf) | (*cf & (CapabilitiesV11Flags::AVC_DISABLED | CapabilitiesV11Flags::SCALEDMAP_DISABLE)),
+        },
         // V10_1 has no flags; mismatched variants return server as-is.
         _ => server.clone(),
     }
@@ -993,6 +1076,18 @@ impl GraphicsPipelineServer {
     #[must_use]
     pub fn supports_avc444(&self) -> bool {
         self.codec_caps.avc444
+    }
+
+    /// Check if HEVC420 (H.265 4:2:0) is available
+    #[must_use]
+    pub fn supports_hevc420(&self) -> bool {
+        self.codec_caps.hevc420
+    }
+
+    /// Check if HEVC444 (H.265 4:4:4) is available
+    #[must_use]
+    pub fn supports_hevc444(&self) -> bool {
+        self.codec_caps.hevc444
     }
 
     /// Get the graphics output buffer dimensions
@@ -1395,6 +1490,61 @@ impl GraphicsPipelineServer {
             surface_id,
             codec_id: Codec1Type::Avc444,
             pixel_format: surface.pixel_format,
+            destination_rectangle: target_rect,
+            bitmap_data: encoded_stream,
+        }));
+
+        self.output_queue.push_back(GfxPdu::EndFrame(EndFramePdu { frame_id }));
+
+        Some(frame_id)
+    }
+
+    /// Queue an HEVC (H.265 4:2:0) frame for transmission (`RDPGFX_CODECID_HEVC420`).
+    ///
+    /// Wraps `hevc_annex_b` with `RDPGFX_H264_METABLOCK`, the per-NAL size table, and
+    /// (for V11.3 / V11.5) the 1-byte `frameAttributes` flag (`0x01` on keyframes).
+    ///
+    /// Returns `Some(frame_id)` if queued, `None` if not ready, HEVC420 is not negotiated,
+    /// backpressure is active, or `hevc_annex_b` is not a valid Annex-B bitstream.
+    pub fn send_hevc420_frame(
+        &mut self,
+        surface_id: u16,
+        hevc_annex_b: &[u8],
+        regions: &[Avc420Region],
+        is_keyframe: bool,
+        timestamp_ms: u32,
+    ) -> Option<u32> {
+        if !self.is_ready() {
+            return None;
+        }
+        if !self.supports_hevc420() {
+            return None;
+        }
+        if self.should_backpressure() {
+            self.qoe.record_backpressure();
+            return None;
+        }
+
+        let surface = self.surfaces.get(surface_id)?;
+        let encoded_stream = encode_hevc_bitmap_stream(
+            regions,
+            hevc_annex_b,
+            self.codec_caps.hevc_frame_attributes,
+            is_keyframe,
+        )?;
+        let target_rect = Self::compute_dest_rect(regions, surface.width, surface.height);
+        let pixel_format = surface.pixel_format;
+
+        let timestamp = Self::make_timestamp(timestamp_ms);
+        let frame_id = self.frames.begin_frame(timestamp);
+
+        self.output_queue
+            .push_back(GfxPdu::StartFrame(StartFramePdu { timestamp, frame_id }));
+
+        self.output_queue.push_back(GfxPdu::WireToSurface1(WireToSurface1Pdu {
+            surface_id,
+            codec_id: Codec1Type::Hevc420,
+            pixel_format,
             destination_rectangle: target_rect,
             bitmap_data: encoded_stream,
         }));

@@ -171,6 +171,15 @@ impl CodecCapabilities {
                 small_cache: flags.contains(CapabilitiesV107Flags::SMALL_CACHE),
                 thin_client: flags.contains(CapabilitiesV107Flags::AVC_THIN_CLIENT),
             },
+            CapabilitySet::V11_1 { flags }
+            | CapabilitySet::V11_2 { flags }
+            | CapabilitySet::V11_3 { flags }
+            | CapabilitySet::V11_5 { flags } => Self {
+                avc420: !flags.contains(crate::pdu::CapabilitiesV11Flags::AVC_DISABLED),
+                avc444: !flags.contains(crate::pdu::CapabilitiesV11Flags::AVC_DISABLED),
+                small_cache: flags.contains(crate::pdu::CapabilitiesV11Flags::SMALL_CACHE),
+                thin_client: flags.contains(crate::pdu::CapabilitiesV11Flags::AVC_THIN_CLIENT),
+            },
         }
     }
 }

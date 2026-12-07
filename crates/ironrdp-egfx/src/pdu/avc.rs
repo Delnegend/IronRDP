@@ -509,6 +509,92 @@ pub fn encode_avc420_bitmap_stream(regions: &[Avc420Region], h264_data: &[u8]) -
     buf
 }
 
+/// Maximum number of NAL units permitted in an `RDPGFX_HEVC_BITMAP_STREAM` size table (`2048 / 4`).
+pub const MAX_HEVC_NAL_UNITS: usize = 512;
+
+/// Splits an Annex-B HEVC bitstream into per-NAL-unit byte lengths (each including its
+/// `00 00 00 01` or `00 00 01` start code) for `RDPGFX_HEVC_BITMAP_STREAM`.
+///
+/// Returns `None` if `annex_b` is empty, does not begin with an Annex-B start code,
+/// or contains more than [`MAX_HEVC_NAL_UNITS`] NAL units.
+#[must_use]
+pub fn split_annex_b_nal_sizes(annex_b: &[u8]) -> Option<Vec<u32>> {
+    if annex_b.len() < 4 {
+        return None;
+    }
+
+    let mut starts: Vec<usize> = Vec::new();
+    let mut i = 0usize;
+    while i + 2 < annex_b.len() {
+        if i + 3 < annex_b.len()
+            && annex_b[i] == 0x00
+            && annex_b[i + 1] == 0x00
+            && annex_b[i + 2] == 0x00
+            && annex_b[i + 3] == 0x01
+        {
+            starts.push(i);
+            i += 4;
+        } else if annex_b[i] == 0x00 && annex_b[i + 1] == 0x00 && annex_b[i + 2] == 0x01 {
+            starts.push(i);
+            i += 3;
+        } else {
+            i += 1;
+        }
+    }
+
+    if starts.first().copied() != Some(0) || starts.len() > MAX_HEVC_NAL_UNITS {
+        return None;
+    }
+
+    let mut sizes = Vec::with_capacity(starts.len());
+    for (idx, &start) in starts.iter().enumerate() {
+        let end = starts.get(idx + 1).copied().unwrap_or(annex_b.len());
+        let len = u32::try_from(end.checked_sub(start)?).ok()?;
+        if len == 0 {
+            return None;
+        }
+        sizes.push(len);
+    }
+
+    Some(sizes)
+}
+
+/// Encodes an `RDPGFX_HEVC_BITMAP_STREAM` payload (`RDPGFX_CODECID_HEVC420` / `HEVC444`).
+///
+/// Wire layout (matching Windows App / AVD / FreeRDP):
+/// - `RDPGFX_H264_METABLOCK` (`nRect`, `regionRects`, `quantQualityVals`)
+/// - `cbNalSizes: u32` (LE, `4 * nal_count`, `4..=2048`)
+/// - `nalSize: [u32; nal_count]` (LE, each length includes its Annex-B start code)
+/// - `frameAttributes: u8` (ONLY for `V11_3` and `V11_5`: bit 0 = key frame)
+/// - Raw HEVC Annex-B bitstream bytes (`sum(nalSize) == hevc_annex_b.len()`)
+///
+/// Returns `None` if `hevc_annex_b` is not a valid Annex-B bitstream with `1..=512` NAL units.
+#[must_use]
+pub fn encode_hevc_bitmap_stream(
+    regions: &[Avc420Region],
+    hevc_annex_b: &[u8],
+    include_frame_attributes: bool,
+    is_keyframe: bool,
+) -> Option<Vec<u8>> {
+    let nal_sizes = split_annex_b_nal_sizes(hevc_annex_b)?;
+    let cb_nal_sizes = u32::try_from(nal_sizes.len() * 4).ok()?;
+    let metablock = encode_avc420_bitmap_stream(regions, &[]);
+    let attr_len = usize::from(include_frame_attributes);
+    let total_len = metablock.len() + 4 + (nal_sizes.len() * 4) + attr_len + hevc_annex_b.len();
+
+    let mut out = Vec::with_capacity(total_len);
+    out.extend_from_slice(&metablock);
+    out.extend_from_slice(&cb_nal_sizes.to_le_bytes());
+    for size in nal_sizes {
+        out.extend_from_slice(&size.to_le_bytes());
+    }
+    if include_frame_attributes {
+        out.push(if is_keyframe { 0x01 } else { 0x00 });
+    }
+    out.extend_from_slice(hevc_annex_b);
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

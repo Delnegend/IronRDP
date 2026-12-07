@@ -1646,6 +1646,30 @@ impl RawCapabilitySet {
                     flags: CapabilitiesV107Flags::from_bits_retain(cur.read_u32()),
                 }
             }
+            CapabilityVersion::V11_1 => {
+                ensure_size!(in: cur, size: 4);
+                CapabilitySet::V11_1 {
+                    flags: CapabilitiesV11Flags::from_bits_retain(cur.read_u32()),
+                }
+            }
+            CapabilityVersion::V11_2 => {
+                ensure_size!(in: cur, size: 4);
+                CapabilitySet::V11_2 {
+                    flags: CapabilitiesV11Flags::from_bits_retain(cur.read_u32()),
+                }
+            }
+            CapabilityVersion::V11_3 => {
+                ensure_size!(in: cur, size: 4);
+                CapabilitySet::V11_3 {
+                    flags: CapabilitiesV11Flags::from_bits_retain(cur.read_u32()),
+                }
+            }
+            CapabilityVersion::V11_5 => {
+                ensure_size!(in: cur, size: 4);
+                CapabilitySet::V11_5 {
+                    flags: CapabilitiesV11Flags::from_bits_retain(cur.read_u32()),
+                }
+            }
             _ => return Ok(None),
         };
 
@@ -1714,6 +1738,10 @@ pub enum CapabilitySet {
     V10_6 { flags: CapabilitiesV104Flags },
     V10_6Err { flags: CapabilitiesV104Flags },
     V10_7 { flags: CapabilitiesV107Flags },
+    V11_1 { flags: CapabilitiesV11Flags },
+    V11_2 { flags: CapabilitiesV11Flags },
+    V11_3 { flags: CapabilitiesV11Flags },
+    V11_5 { flags: CapabilitiesV11Flags },
 }
 
 impl CapabilitySet {
@@ -1731,6 +1759,10 @@ impl CapabilitySet {
             CapabilitySet::V10_6 { .. } => CapabilityVersion::V10_6,
             CapabilitySet::V10_6Err { .. } => CapabilityVersion::V10_6_ERR,
             CapabilitySet::V10_7 { .. } => CapabilityVersion::V10_7,
+            CapabilitySet::V11_1 { .. } => CapabilityVersion::V11_1,
+            CapabilitySet::V11_2 { .. } => CapabilityVersion::V11_2,
+            CapabilitySet::V11_3 { .. } => CapabilityVersion::V11_3,
+            CapabilitySet::V11_5 { .. } => CapabilityVersion::V11_5,
         }
     }
 
@@ -1747,7 +1779,11 @@ impl CapabilitySet {
             | CapabilitySet::V10_5 { .. }
             | CapabilitySet::V10_6 { .. }
             | CapabilitySet::V10_6Err { .. }
-            | CapabilitySet::V10_7 { .. } => 4,
+            | CapabilitySet::V10_7 { .. }
+            | CapabilitySet::V11_1 { .. }
+            | CapabilitySet::V11_2 { .. }
+            | CapabilitySet::V11_3 { .. }
+            | CapabilitySet::V11_5 { .. } => 4,
         }
     }
 
@@ -1766,6 +1802,10 @@ impl CapabilitySet {
             CapabilitySet::V10_6 { flags } => dst.write_u32(flags.bits()),
             CapabilitySet::V10_6Err { flags } => dst.write_u32(flags.bits()),
             CapabilitySet::V10_7 { flags } => dst.write_u32(flags.bits()),
+            CapabilitySet::V11_1 { flags }
+            | CapabilitySet::V11_2 { flags }
+            | CapabilitySet::V11_3 { flags }
+            | CapabilitySet::V11_5 { flags } => dst.write_u32(flags.bits()),
         }
         Ok(())
     }
@@ -1801,6 +1841,14 @@ impl CapabilityVersion {
     pub const V10_6: Self = Self(0xa_0600); // [MS-RDPEGFX-errata]
     pub const V10_6_ERR: Self = Self(0xa_0601); // defined similar to FreeRDP to maintain best compatibility
     pub const V10_7: Self = Self(0xa_0701);
+    /// Undocumented RDPGFX 11.1 capability version used by modern Windows App / AVD clients.
+    pub const V11_1: Self = Self(0xb_0101);
+    /// Undocumented RDPGFX 11.2 capability version (adds HEVC 4:2:0 via `HEVC_ENABLE`).
+    pub const V11_2: Self = Self(0xb_0200);
+    /// Undocumented RDPGFX 11.3 capability version (HEVC 4:2:0 with `frameAttributes` byte).
+    pub const V11_3: Self = Self(0xb_0300);
+    /// Undocumented RDPGFX 11.5 capability version (HEVC 4:2:0 + 4:4:4 with `frameAttributes` byte).
+    pub const V11_5: Self = Self(0xb_0500);
 
     /// Returns `true` if this version matches one of the constants defined on
     /// `CapabilityVersion`, i.e. one this build knows how to decode into a
@@ -1820,6 +1868,10 @@ impl CapabilityVersion {
                 | Self::V10_6
                 | Self::V10_6_ERR
                 | Self::V10_7
+                | Self::V11_1
+                | Self::V11_2
+                | Self::V11_3
+                | Self::V11_5
         )
     }
 }
@@ -1933,6 +1985,25 @@ bitflags! {
         const AVC_DISABLED = 0x20;
         const AVC_THIN_CLIENT = 0x40;
         const SCALEDMAP_DISABLE = 0x80;
+
+        const _ = !0;
+    }
+}
+
+bitflags! {
+    /// Undocumented RDPGFX V11.x capability flags used by Windows App / AVD clients for HEVC.
+    #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub struct CapabilitiesV11Flags: u32 {
+        const THIN_CLIENT = 0x0000_0001;
+        const SMALL_CACHE = 0x0000_0002;
+        const AVC_DISABLED = 0x0000_0020;
+        const AVC_THIN_CLIENT = 0x0000_0040;
+        const SCALEDMAP_DISABLE = 0x0000_0080;
+        const SCP_DISABLE = 0x0000_0100;
+        const HEVC_ENABLE = 0x0000_0400;
+        const AVCMM_ENABLE = 0x0000_0800;
+        const HEVC_I444 = 0x0000_2000;
 
         const _ = !0;
     }
@@ -2192,6 +2263,8 @@ pub enum Codec1Type {
     Alpha = 0xc,
     Avc444 = 0xe,
     Avc444v2 = 0xf,
+    Hevc420 = 0x10,
+    Hevc444 = 0x12,
 }
 
 impl TryFrom<u16> for Codec1Type {
@@ -2207,6 +2280,8 @@ impl TryFrom<u16> for Codec1Type {
             0xc => Ok(Codec1Type::Alpha),
             0xe => Ok(Codec1Type::Avc444),
             0xf => Ok(Codec1Type::Avc444v2),
+            0x10 => Ok(Codec1Type::Hevc420),
+            0x12 => Ok(Codec1Type::Hevc444),
             _ => Err(invalid_field_err!("Codec1Type", "invalid codec type")),
         }
     }
